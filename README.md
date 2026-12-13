@@ -1,6 +1,8 @@
 # Cloudflare DNS Automation
 
-A Python command-line tool that manages a domain's DNS records via the **Cloudflare v4 REST API**. Records are declared in a YAML file and the tool idempotently creates or updates them on every run — nothing changes if the records already match.
+## What it does
+
+A Python command-line tool that manages a domain's DNS records via the **Cloudflare v4 REST API**. Records are declared in a YAML file, and the tool creates, updates, or skips them using the first match for each type and name.
 
 Built as a homelab project to learn DNS automation, REST API interaction with Python, and the mechanics of email security records (SPF, DKIM, DMARC).
 
@@ -10,9 +12,9 @@ Built as a homelab project to learn DNS automation, REST API interaction with Py
 
 Managing DNS by hand in a web UI is error-prone and leaves no audit trail. A declarative file checked into version control gives you:
 
-- **Repeatability** — run it again and nothing breaks if it's already correct.
-- **History** — git shows every DNS change and who made it.
-- **Speed** — onboarding a new domain takes seconds, not clicks.
+- **Repeatability**: A matching record is skipped when its type and name are unique.
+- **History**: git shows every DNS change and who made it.
+- **Speed**: onboarding a new domain takes seconds, not clicks.
 
 This pattern mirrors how infrastructure teams use tools like Terraform or Ansible for cloud resources.
 
@@ -32,13 +34,13 @@ v=spf1 include:_spf.example-mailprovider.com -all
 
 - `include:` delegates to another domain's SPF list (e.g., your mail provider's)
 - `-all` means "reject anything not explicitly listed" (hard fail)
-- `~all` means "soft fail" — flag but don't reject (useful during rollout)
+- `~all` means "soft fail": flag but don't reject (useful during rollout)
 
 ### DKIM (DomainKeys Identified Mail)
 
 DKIM adds a cryptographic signature to outbound emails. Your mail provider holds the private key and signs each message; the public key is published as a `TXT` record (or `CNAME` pointing to your provider's record) in DNS. Receiving servers verify the signature using that public key.
 
-With Cloudflare, most providers give you a `CNAME` to point at their managed key — you never handle the raw key material.
+With Cloudflare, most providers give you a `CNAME` to point at their managed key. You never handle the raw key material.
 
 ```
 mail._domainkey.example.com  CNAME  mail._domainkey.example-mailprovider.com
@@ -52,9 +54,9 @@ DMARC ties SPF and DKIM together and tells receiving servers what to do when che
 _dmarc.example.com  TXT  "v=DMARC1; p=reject; rua=mailto:dmarc-reports@example.com"
 ```
 
-- `p=none` — monitor only, take no action (safe starting point)
-- `p=quarantine` — send failures to spam
-- `p=reject` — block failures outright (production goal)
+- `p=none`: monitor only, take no action (safe starting point)
+- `p=quarantine`: send failures to spam
+- `p=reject`: block failures outright (production goal)
 
 **Correct deployment order:** SPF → DKIM → DMARC `p=none` → review reports → `p=reject`.
 
@@ -62,7 +64,7 @@ _dmarc.example.com  TXT  "v=DMARC1; p=reject; rua=mailto:dmarc-reports@example.c
 
 ## How it works
 
-The tool runs a single idempotent **reconcile loop**: it reads the declared desired state, asks Cloudflare for the current state, diffs the two per record, and only issues a write when something is actually out of sync. Running it twice in a row produces zero changes the second time.
+The tool runs a single **reconcile loop**: it reads the declared desired state, asks Cloudflare for the current state, diffs the two per record, and only issues a write when something is actually out of sync. If managed fields still match, the next run skips records that have a unique type and name.
 
 ```mermaid
 flowchart TD
@@ -84,12 +86,12 @@ flowchart TD
 
 1. **Read desired state.** `load_records_file()` parses and validates `records.yaml` (each record needs `type`, `name`, `content`; top level needs `zone_id` and a `records` list).
 2. **Fetch current records.** `fetch_existing_records()` calls `GET /zones/{zone_id}/dns_records` and walks every page (`result_info.total_pages`) so the diff sees all records, not just the first page.
-3. **Diff per record.** For each desired record, `find_matching_record()` looks for an existing record with the same `(type, name)`. `records_differ()` then compares only the fields this tool manages — `content`, `ttl` (Cloudflare's "Auto" is `1`), `proxied`, and `priority` (for `MX`/`SRV`/`URI`) — ignoring server-managed fields like `id` and `modified_on`.
+3. **Diff per record.** For each desired record, `find_matching_record()` looks for an existing record with the same `(type, name)`. `records_differ()` then compares only the fields this tool manages: `content`, `ttl` (Cloudflare's "Auto" is `1`), `proxied`, and `priority` (for `MX`/`SRV`/`URI`), ignoring server-managed fields like `id` and `modified_on`.
 4. **Create / update / skip.** Based on the diff, `upsert_record()` returns one of three outcomes:
    - no match → **CREATE** via `cf_post()` (POST)
    - match but fields differ → **UPDATE** via `cf_put()` (Cloudflare replaces the record by ID with PUT, not PATCH)
-   - match and identical → **SKIP** (the no-op path that makes repeated runs safe)
-5. **Summarize.** The loop tallies `created` / `updated` / `skipped` and prints the totals. With `--dry-run`, steps 1–3 still run, but the POST/PUT calls in step 4 are skipped so you can preview the plan.
+   - match and identical → **SKIP** (the no-op path)
+5. **Summarize.** The loop tallies `created` / `updated` / `skipped` and prints the totals. With `--dry-run`, steps 1 to 3 still run, but the POST/PUT calls in step 4 are skipped so you can preview the plan.
 
 The email-security records flow through the same loop using their native Cloudflare types: **SPF** and **DMARC** are `TXT` records, **DKIM** is a `CNAME` to the provider's published key, and mail routing uses `MX` records (which carry a `priority`).
 
@@ -113,10 +115,10 @@ cloudflare-dns-automation/
 - A Cloudflare account with at least one domain (zone)
 - A Cloudflare **API Token** with `Zone:DNS:Edit` permission for the target zone
 
-Install the one non-stdlib dependency:
+Install both dependencies.
 
 ```bash
-pip install requests
+pip install pyyaml requests
 ```
 
 ---
@@ -125,7 +127,7 @@ pip install requests
 
 ### 1. Set your API token as an environment variable
 
-The token is **never stored in code or files**. Export it in your shell:
+The script reads the token from the environment. Export it in your shell.
 
 ```bash
 export CLOUDFLARE_API_TOKEN="your-token-here"
@@ -178,7 +180,7 @@ options:
   -h, --help         show this help message and exit
   --records RECORDS  Path to the YAML records file
   --dry-run          Print planned changes without applying them
-  --verbose          Print full API responses
+  --verbose          Print the record returned after a write
 ```
 
 ---
@@ -186,19 +188,31 @@ options:
 ## Security Notes
 
 - **API token scope:** Generate a token with *only* `Zone:DNS:Edit` on the specific zone. Never use your Global API Key.
-- **Token storage:** The token lives in `CLOUDFLARE_API_TOKEN` only — not in code, not in YAML, not in git.
+- **Token storage:** The token lives in `CLOUDFLARE_API_TOKEN` only (not in code, not in YAML, not in git).
 - **`.gitignore`** excludes `.env` and `records.yaml` (which may contain your real zone ID).
 - Cloudflare tokens can be rotated in the dashboard at any time under **My Profile → API Tokens**.
 
 ---
 
+## Current limitations
+
+- Records are matched by type and name, and the first match wins. With two MX or TXT records on one name, such as SPF beside a verification record, the tool can overwrite the wrong one. Run `--dry-run` first.
+- `--dry-run` still needs an API token and a connection, because it reads the live zone.
+- Records you leave out of the YAML file stay in Cloudflare. The tool never deletes.
+- A failed write prints an error but is left out of the totals, and the command can still exit with 0.
+
+## What's next
+
+- Stop before any change when a type and name shows up more than once in the file or in the live zone.
+- Count failed writes in the totals and exit with an error code.
+
 ## Skills Demonstrated
 
 | Area | What this project shows |
 |---|---|
-| DNS | SPF, DKIM, DMARC, MX — what they are and why they're ordered the way they are |
-| REST APIs | Authenticated requests, pagination, CRUD via `requests` |
+| DNS | SPF, DKIM, DMARC, MX (what they are and why they're ordered the way they are) |
+| REST APIs | Authenticated reads, pagination, creates, and updates via `requests` |
 | Python | Argparse, YAML parsing, error handling, clean module structure |
-| Automation | Idempotency — safe to run repeatedly with no side effects |
+| Automation | Skips records whose managed fields already match |
 | Security | Env-var-only secrets, least-privilege API tokens |
 | IaC mindset | Declarative desired-state file, version-controllable configuration |
